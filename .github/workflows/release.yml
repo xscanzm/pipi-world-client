@@ -131,9 +131,7 @@ jobs:
           echo "$CA_BUNDLE_SHA256  $bundle" | sha256sum -c -
 
       - name: Build Windows packages
-        env:
-          TAG: ${{ needs.version.outputs.tag }}
-        run: dart tool/package.dart windows --env stable --tag "$TAG" -v
+        run: dart tool/package.dart windows --env stable --tag "${{ needs.version.outputs.tag }}" -v
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
@@ -217,8 +215,7 @@ jobs:
       - name: Build Android APKs
         env:
           ANDROID_NDK_HOME: ${{ steps.build-ndk.outputs.ndk-path }}
-          TAG: ${{ needs.version.outputs.tag }}
-        run: dart tool/package.dart android --arch arm64 --arch universal --env stable --tag "$TAG" -v
+        run: dart tool/package.dart android --arch arm64 --arch universal --env stable --tag "${{ needs.version.outputs.tag }}" -v
 
       - name: Upload Android artifacts
         uses: actions/upload-artifact@v4
