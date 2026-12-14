@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release tag (e.g. v1.0.0)'
+        description: 'Release tag (e.g. v1.0.1)'
         required: true
-        default: 'v1.0.0'
+        default: 'v1.0.1'
 
 permissions:
   contents: write
@@ -76,8 +76,8 @@ jobs:
         run: |
           yq -i '.hooks.user_defines.setup.build_assets = false | .hooks.user_defines.rust_api.build_assets = false' pubspec.yaml
 
-      - name: Analyze lib/pipi and test/pipi
-        run: flutter analyze --no-fatal-infos lib/pipi lib/application.dart lib/bootstrap.dart lib/common/constant.dart lib/common/release_asset.dart test/pipi
+      - name: Analyze modified Dart modules
+        run: flutter analyze --no-fatal-infos lib/pipi lib/application.dart lib/bootstrap.dart lib/common/constant.dart lib/common/path.dart lib/common/picker.dart lib/common/release_asset.dart lib/pages/scan.dart lib/core/controller.dart test/pipi
 
       - name: Run Pipi unit tests
         run: flutter test test/pipi
@@ -102,6 +102,9 @@ jobs:
         run: |
           sed "s/^version: .*/version: $VERSION/" pubspec.yaml > pubspec.yaml.tmp
           mv pubspec.yaml.tmp pubspec.yaml
+
+      - name: Test renamed Windows Helper service
+        run: cargo test --manifest-path services/helper/Cargo.toml --features windows-service
 
       - name: Setup Go
         uses: actions/setup-go@v5
@@ -141,7 +144,7 @@ jobs:
           overwrite: true
 
   build-android:
-    name: Build Android (arm64 & universal)
+    name: Build Android (arm64)
     needs: [version, dart-check]
     runs-on: ubuntu-latest
     steps:
@@ -212,10 +215,10 @@ jobs:
           curl -fsSL --retry 3 -o "$bundle" "https://curl.se/ca/$CA_BUNDLE"
           echo "$CA_BUNDLE_SHA256  $bundle" | sha256sum -c -
 
-      - name: Build Android APKs
+      - name: Build Android arm64 APK
         env:
           ANDROID_NDK_HOME: ${{ steps.build-ndk.outputs.ndk-path }}
-        run: dart tool/package.dart android --arch arm64 --arch universal --env stable --tag "${{ needs.version.outputs.tag }}" -v
+        run: dart tool/package.dart android --arch arm64 --env stable --tag "${{ needs.version.outputs.tag }}" -v
 
       - name: Upload Android artifacts
         uses: actions/upload-artifact@v4
@@ -225,7 +228,7 @@ jobs:
           overwrite: true
 
   publish:
-    name: Publish to Cloudflare R2 & GitHub Release
+    name: Verify Guards & Publish to R2 + GitHub Release
     needs: [version, build-windows, build-android]
     runs-on: ubuntu-latest
     steps:
@@ -235,7 +238,7 @@ jobs:
           path: ./artifacts
           pattern: artifact-*
 
-      - name: Assemble release files and manifest.json
+      - name: Verify branding/size guards and assemble manifest.json
         shell: bash
         env:
           SEMVER: ${{ needs.version.outputs.semver }}
@@ -245,7 +248,7 @@ jobs:
           ls -lh ./release_dist
 
           python3 - <<'PY'
-          import hashlib, json, os, datetime
+          import hashlib, json, os, datetime, zipfile, sys
 
           semver = os.environ["SEMVER"]
           dist_dir = "./release_dist"
@@ -258,39 +261,63 @@ jobs:
               return None
 
           mapping = {
-              "windows-amd64-setup": "-windows-amd64-setup.exe",
-              "windows-amd64-portable": "-windows-amd64-portable.zip",
-              "android-arm64": "-android-arm64.apk",
-              "android-universal": "-android-universal.apk",
+              "windows-amd64-setup": ("-windows-amd64-setup.exe", 35 * 1024 * 1024),
+              "windows-amd64-portable": ("-windows-amd64-portable.zip", 55 * 1024 * 1024),
+              "android-arm64": ("-android-arm64.apk", 45 * 1024 * 1024),
           }
 
           platforms = {}
           sha_lines = []
-          for key, suffix in mapping.items():
+          for key, (suffix, max_bytes) in mapping.items():
               fname = find_file(suffix)
               if not fname:
-                  continue
+                  sys.exit(f"GUARD FAIL: missing expected artifact for {key} ({suffix})")
               fpath = os.path.join(dist_dir, fname)
+              size = os.path.getsize(fpath)
+              if size > max_bytes:
+                  sys.exit(f"GUARD FAIL: {fname} is {size/1024/1024:.2f} MB, exceeds {max_bytes/1024/1024:.0f} MB budget")
               h = hashlib.sha256()
               with open(fpath, "rb") as fp:
                   for chunk in iter(lambda: fp.read(1024 * 1024), b""):
                       h.update(chunk)
               digest = h.hexdigest()
-              size = os.path.getsize(fpath)
               platforms[key] = {"fileName": fname, "sha256": digest, "size": size}
               sha_lines.append(f"{digest}  {fname}")
+
+          # Guard: Windows portable zip contents
+          win_zip = os.path.join(dist_dir, platforms["windows-amd64-portable"]["fileName"])
+          with zipfile.ZipFile(win_zip) as z:
+              names = z.namelist()
+              for req in ["PipiWorld.exe", "PipiWorldCore.exe", "PipiWorldHelperService.exe"]:
+                  if req not in names:
+                      sys.exit(f"GUARD FAIL: {req} missing from Windows portable zip")
+              for n in names:
+                  base = os.path.basename(n)
+                  if base.startswith("FlClash") and base.endswith(".exe"):
+                      sys.exit(f"GUARD FAIL: legacy FlClash executable leaked into Windows zip: {n}")
+                  if base in ("ASN.mmdb", "GEOIP.dat", "GEOSITE.dat", "Twemoji.Mozilla.ttf"):
+                      sys.exit(f"GUARD FAIL: stripped asset leaked into Windows zip: {n}")
+
+          # Guard: Android arm64 apk contents
+          apk_path = os.path.join(dist_dir, platforms["android-arm64"]["fileName"])
+          with zipfile.ZipFile(apk_path) as z:
+              for n in z.namelist():
+                  base = os.path.basename(n)
+                  if base in ("libbarhopper_v3.so", "ASN.mmdb", "GEOIP.dat", "GEOSITE.dat", "Twemoji.Mozilla.ttf"):
+                      sys.exit(f"GUARD FAIL: stripped asset leaked into Android APK: {n}")
 
           manifest = {
               "version": semver,
               "minVersion": "1.0.0",
               "publishedAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-              "releaseNotes": f"皮皮看世界客户端 v{semver}：一体化注册登录、套餐续费与自动连接。",
+              "releaseNotes": f"皮皮看世界客户端 v{semver}：深度瘦身（精简地理库与冗余组件）并全量统一 PipiWorld 品牌命名。",
               "platforms": platforms,
           }
           with open(os.path.join(dist_dir, "manifest.json"), "w", encoding="utf-8") as fp:
               json.dump(manifest, fp, ensure_ascii=False, indent=2)
           with open(os.path.join(dist_dir, f"PipiWorld-{semver}-SHA256SUMS.txt"), "w", encoding="utf-8") as fp:
               fp.write("\n".join(sha_lines) + "\n")
+          print("ALL_RELEASE_GUARDS_PASSED")
           print(json.dumps(manifest, ensure_ascii=False, indent=2))
           PY
 
@@ -319,7 +346,6 @@ jobs:
             fi
             aws s3 cp "$f" "${DEST}${base}" --endpoint-url "$ENDPOINT" --no-progress
           done
-          # Upload manifest.json last so clients never see a manifest pointing to missing files
           aws s3 cp "./release_dist/manifest.json" "${DEST}manifest.json" --endpoint-url "$ENDPOINT" --content-type "application/json; charset=utf-8" --no-progress
 
       - name: Create GitHub Release
@@ -329,6 +355,6 @@ jobs:
           name: 皮皮看世界 ${{ needs.version.outputs.tag }}
           body: |
             「皮皮看世界」官方一体化客户端（基于 FlClash GPL-3.0）。
-            - 支持 Windows (x64 安装包与便携版) 与 Android (arm64 与 universal APK)
-            - 集成账号注册登录、套餐扫码续费、审核自动开通与一键自动连接
+            - 深度瘦身：移除冗余地理库、扫码 MLKit 模型与表情字体，精简安卓 138MB 通用包为纯 arm64
+            - 全量品牌统一：`PipiWorld.exe` / `PipiWorldCore.exe` / `PipiWorldHelperService.exe`
           files: ./release_dist/*

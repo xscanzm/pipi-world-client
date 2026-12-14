@@ -184,7 +184,7 @@ class ApplicationState extends ConsumerState<Application> {
             LiquidGlassMode.ultra => LiquidGlassQuality.ultra,
             LiquidGlassMode.standard => LiquidGlassQuality.standard,
           },
-          emojiFont: (family: FontFamily.twEmoji.value, pattern: emojiPattern),
+          emojiFont: null,
           stackedBanners: !ref.watch(isMobileViewProvider),
           bannerTopInset: ref.watch(overlayTopOffsetProvider),
           remoteFocus: system.isTV,

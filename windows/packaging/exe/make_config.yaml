@@ -4,5 +4,5 @@ app_name: PipiWorld
 publisher: 皮皮未来
 publisher_url: https://ppwl.ccwu.cc
 display_name: 皮皮看世界
-executable_name: FlClash.exe
+executable_name: PipiWorld.exe
 setup_icon_file: windows\runner\resources\app_icon.ico
