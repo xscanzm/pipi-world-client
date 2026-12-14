@@ -1,0 +1,337 @@
+name: Release PipiWorld Client
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release tag (e.g. v1.0.0)'
+        required: true
+        default: 'v1.0.0'
+
+permissions:
+  contents: write
+
+env:
+  FLUTTER_VERSION: '3.50.1'
+  GO_VERSION: '1.27.1'
+  NDK_VERSION: r28c
+
+jobs:
+  version:
+    name: Resolve Version
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      semver: ${{ steps.tag.outputs.semver }}
+      pubspec_version: ${{ steps.tag.outputs.pubspec_version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: pubspec.yaml
+          sparse-checkout-cone-mode: false
+
+      - name: Compute version
+        id: tag
+        shell: bash
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            TAG="${{ github.event.inputs.version }}"
+          else
+            TAG="${{ github.ref_name }}"
+          fi
+          if [[ ! "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+            echo "::error::Tag must match vX.Y.Z, got: $TAG"
+            exit 1
+          fi
+          SEMVER="${BASH_REMATCH[1]}"
+          BUILD="$(date -u +%Y%m%d%H)"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "semver=$SEMVER" >> "$GITHUB_OUTPUT"
+          echo "pubspec_version=$SEMVER+$BUILD" >> "$GITHUB_OUTPUT"
+
+  dart-check:
+    name: Dart Analyze & Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Disable native build hooks for pure Dart checks
+        run: |
+          yq -i '.hooks.user_defines.setup.build_assets = false | .hooks.user_defines.rust_api.build_assets = false' pubspec.yaml
+
+      - name: Analyze lib/pipi and test/pipi
+        run: flutter analyze --no-fatal-infos lib/pipi lib/application.dart lib/bootstrap.dart lib/common/constant.dart lib/common/release_asset.dart test/pipi
+
+      - name: Run Pipi unit tests
+        run: flutter test test/pipi
+
+  build-windows:
+    name: Build Windows (x64)
+    needs: [version, dart-check]
+    runs-on: windows-2022
+    steps:
+      - name: Enable git long paths
+        run: git config --global core.longpaths true
+
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Stamp version
+        shell: bash
+        env:
+          VERSION: ${{ needs.version.outputs.pubspec_version }}
+        run: |
+          sed "s/^version: .*/version: $VERSION/" pubspec.yaml > pubspec.yaml.tmp
+          mv pubspec.yaml.tmp pubspec.yaml
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+          cache-dependency-path: core/go.sum
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      - name: Get Flutter dependencies
+        run: flutter pub get
+
+      - name: Fetch CA certificates
+        shell: bash
+        env:
+          CA_BUNDLE: cacert-2026-09-25.pem
+          CA_BUNDLE_SHA256: a41b5d356aea97a529fe27e0f7316d2f9d946d75927476cf9cf1b90637d00505
+        run: |
+          bundle=core/Clash.Meta/component/ca/ca-certificates.crt
+          curl -fsSL --retry 3 -o "$bundle" "https://curl.se/ca/$CA_BUNDLE"
+          echo "$CA_BUNDLE_SHA256  $bundle" | sha256sum -c -
+
+      - name: Build Windows packages
+        env:
+          TAG: ${{ needs.version.outputs.tag }}
+        run: dart tool/package.dart windows --env stable --tag "$TAG" -v
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: artifact-windows
+          path: ./dist
+          overwrite: true
+
+  build-android:
+    name: Build Android (arm64 & universal)
+    needs: [version, dart-check]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Stamp version
+        shell: bash
+        env:
+          VERSION: ${{ needs.version.outputs.pubspec_version }}
+        run: |
+          sed "s/^version: .*/version: $VERSION/" pubspec.yaml > pubspec.yaml.tmp
+          mv pubspec.yaml.tmp pubspec.yaml
+
+      - name: Setup Android Signing
+        shell: bash
+        run: |
+          echo "${{ secrets.KEYSTORE }}" | base64 --decode > android/app/keystore.jks
+          {
+            echo "keyAlias=${{ secrets.KEY_ALIAS }}"
+            echo "storePassword=${{ secrets.STORE_PASSWORD }}"
+            echo "keyPassword=${{ secrets.KEY_PASSWORD }}"
+          } >> android/local.properties
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+          cache-dependency-path: core/go.sum
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      - name: Setup NDK
+        uses: nttld/setup-ndk@v1
+        id: build-ndk
+        with:
+          ndk-version: ${{ env.NDK_VERSION }}
+          add-to-path: true
+          link-to-sdk: true
+
+      - name: Get Flutter dependencies
+        run: flutter pub get
+
+      - name: Fetch CA certificates
+        shell: bash
+        env:
+          CA_BUNDLE: cacert-2026-09-25.pem
+          CA_BUNDLE_SHA256: a41b5d356aea97a529fe27e0f7316d2f9d946d75927476cf9cf1b90637d00505
+        run: |
+          bundle=core/Clash.Meta/component/ca/ca-certificates.crt
+          curl -fsSL --retry 3 -o "$bundle" "https://curl.se/ca/$CA_BUNDLE"
+          echo "$CA_BUNDLE_SHA256  $bundle" | sha256sum -c -
+
+      - name: Build Android APKs
+        env:
+          ANDROID_NDK_HOME: ${{ steps.build-ndk.outputs.ndk-path }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: dart tool/package.dart android --arch arm64 --arch universal --env stable --tag "$TAG" -v
+
+      - name: Upload Android artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: artifact-android
+          path: ./dist
+          overwrite: true
+
+  publish:
+    name: Publish to Cloudflare R2 & GitHub Release
+    needs: [version, build-windows, build-android]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: ./artifacts
+          pattern: artifact-*
+
+      - name: Assemble release files and manifest.json
+        shell: bash
+        env:
+          SEMVER: ${{ needs.version.outputs.semver }}
+        run: |
+          mkdir -p ./release_dist
+          find ./artifacts -maxdepth 2 -type f \( -name '*.exe' -o -name '*.zip' -o -name '*.apk' \) -exec cp {} ./release_dist/ \;
+          ls -lh ./release_dist
+
+          python3 - <<'PY'
+          import hashlib, json, os, datetime
+
+          semver = os.environ["SEMVER"]
+          dist_dir = "./release_dist"
+          files = sorted(os.listdir(dist_dir))
+
+          def find_file(suffix):
+              for f in files:
+                  if f.endswith(suffix):
+                      return f
+              return None
+
+          mapping = {
+              "windows-amd64-setup": "-windows-amd64-setup.exe",
+              "windows-amd64-portable": "-windows-amd64-portable.zip",
+              "android-arm64": "-android-arm64.apk",
+              "android-universal": "-android-universal.apk",
+          }
+
+          platforms = {}
+          sha_lines = []
+          for key, suffix in mapping.items():
+              fname = find_file(suffix)
+              if not fname:
+                  continue
+              fpath = os.path.join(dist_dir, fname)
+              h = hashlib.sha256()
+              with open(fpath, "rb") as fp:
+                  for chunk in iter(lambda: fp.read(1024 * 1024), b""):
+                      h.update(chunk)
+              digest = h.hexdigest()
+              size = os.path.getsize(fpath)
+              platforms[key] = {"fileName": fname, "sha256": digest, "size": size}
+              sha_lines.append(f"{digest}  {fname}")
+
+          manifest = {
+              "version": semver,
+              "minVersion": "1.0.0",
+              "publishedAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "releaseNotes": f"皮皮看世界客户端 v{semver}：一体化注册登录、套餐续费与自动连接。",
+              "platforms": platforms,
+          }
+          with open(os.path.join(dist_dir, "manifest.json"), "w", encoding="utf-8") as fp:
+              json.dump(manifest, fp, ensure_ascii=False, indent=2)
+          with open(os.path.join(dist_dir, f"PipiWorld-{semver}-SHA256SUMS.txt"), "w", encoding="utf-8") as fp:
+              fp.write("\n".join(sha_lines) + "\n")
+          print(json.dumps(manifest, ensure_ascii=False, indent=2))
+          PY
+
+      - name: Upload to Cloudflare R2
+        shell: bash
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          R2_PREFIX: ${{ secrets.R2_PREFIX }}
+        run: |
+          ENDPOINT="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
+          PREFIX="${R2_PREFIX#/}"
+          PREFIX="${PREFIX%/}"
+          if [[ -n "$PREFIX" ]]; then
+            DEST="s3://${R2_BUCKET}/${PREFIX}/"
+          else
+            DEST="s3://${R2_BUCKET}/"
+          fi
+          for f in ./release_dist/*; do
+            base="$(basename "$f")"
+            if [[ "$base" == "manifest.json" ]]; then
+              continue
+            fi
+            aws s3 cp "$f" "${DEST}${base}" --endpoint-url "$ENDPOINT" --no-progress
+          done
+          # Upload manifest.json last so clients never see a manifest pointing to missing files
+          aws s3 cp "./release_dist/manifest.json" "${DEST}manifest.json" --endpoint-url "$ENDPOINT" --content-type "application/json; charset=utf-8" --no-progress
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.version.outputs.tag }}
+          name: 皮皮看世界 ${{ needs.version.outputs.tag }}
+          body: |
+            「皮皮看世界」官方一体化客户端（基于 FlClash GPL-3.0）。
+            - 支持 Windows (x64 安装包与便携版) 与 Android (arm64 与 universal APK)
+            - 集成账号注册登录、套餐扫码续费、审核自动开通与一键自动连接
+          files: ./release_dist/*
