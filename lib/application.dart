@@ -18,7 +18,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:rust_api/rust_api.dart' show NetworkState;
 
-import 'pages/pages.dart';
 import 'pipi/pipi_root_gate.dart';
 
 Widget buildManagerStack({
