@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release tag (e.g. v1.0.1)'
+        description: 'Release tag (e.g. v1.0.2)'
         required: true
-        default: 'v1.0.1'
+        default: 'v1.0.2'
 
 permissions:
   contents: write
@@ -143,6 +143,103 @@ jobs:
           path: ./dist
           overwrite: true
 
+  build-macos:
+    name: Build macOS (${{ matrix.arch }})
+    needs: [version, dart-check]
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            arch: arm64
+          - os: macos-15-intel
+            arch: amd64
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Stamp version
+        shell: bash
+        env:
+          VERSION: ${{ needs.version.outputs.pubspec_version }}
+        run: |
+          sed "s/^version: .*/version: $VERSION/" pubspec.yaml > pubspec.yaml.tmp
+          mv pubspec.yaml.tmp pubspec.yaml
+
+      - name: Setup Xcode
+        run: |
+          sudo xcode-select -s /Applications/Xcode_26.3.app || sudo xcode-select -s /Applications/Xcode_26.2.app || true
+          xcodebuild -version
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+          cache-dependency-path: core/go.sum
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      - name: Get Flutter dependencies
+        run: flutter pub get
+
+      - name: Disable Impeller on Intel macOS
+        if: matrix.arch == 'amd64'
+        run: plutil -replace FLTEnableImpeller -bool NO macos/Runner/Info.plist
+
+      - name: Fetch CA certificates
+        shell: bash
+        env:
+          CA_BUNDLE: cacert-2026-09-25.pem
+          CA_BUNDLE_SHA256: a41b5d356aea97a529fe27e0f7316d2f9d946d75927476cf9cf1b90637d00505
+        run: |
+          bundle=core/Clash.Meta/component/ca/ca-certificates.crt
+          curl -fsSL --retry 3 -o "$bundle" "https://curl.se/ca/$CA_BUNDLE"
+          echo "$CA_BUNDLE_SHA256  $bundle" | sha256sum -c -
+
+      - name: Build macOS DMG
+        env:
+          FLUTTER_MACOS_ARM64_ONLY: ${{ matrix.arch == 'arm64' }}
+        run: dart tool/package.dart macos --env stable --tag "${{ needs.version.outputs.tag }}" -v
+
+      - name: Verify macOS app bundle branding & slim guards
+        shell: bash
+        run: |
+          APP="build/macos/Build/Products/Release/PipiWorld.app"
+          test -d "$APP" || { echo "GUARD FAIL: $APP not found"; exit 1; }
+          test -f "$APP/Contents/MacOS/PipiWorld" || { echo "GUARD FAIL: PipiWorld binary missing"; exit 1; }
+          find "$APP" -name "PipiWorldCore" | grep -q . || { echo "GUARD FAIL: PipiWorldCore missing in .app"; exit 1; }
+          if find "$APP" -name "FlClash*"; then
+            FOUND="$(find "$APP" -name "FlClash*")"
+            if [[ -n "$FOUND" ]]; then
+              echo "GUARD FAIL: legacy FlClash file leaked into .app: $FOUND"
+              exit 1
+            fi
+          fi
+          for bad in ASN.mmdb GEOIP.dat GEOSITE.dat Twemoji.Mozilla.ttf; do
+            FOUND="$(find "$APP" -name "$bad")"
+            if [[ -n "$FOUND" ]]; then
+              echo "GUARD FAIL: stripped asset leaked into .app: $FOUND"
+              exit 1
+            fi
+          done
+          echo "MACOS_BUNDLE_GUARDS_PASSED"
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: artifact-macos-${{ matrix.arch }}
+          path: ./dist
+          overwrite: true
+
   build-android:
     name: Build Android (arm64)
     needs: [version, dart-check]
@@ -229,7 +326,7 @@ jobs:
 
   publish:
     name: Verify Guards & Publish to R2 + GitHub Release
-    needs: [version, build-windows, build-android]
+    needs: [version, build-windows, build-macos, build-android]
     runs-on: ubuntu-latest
     steps:
       - name: Download artifacts
@@ -244,7 +341,7 @@ jobs:
           SEMVER: ${{ needs.version.outputs.semver }}
         run: |
           mkdir -p ./release_dist
-          find ./artifacts -maxdepth 2 -type f \( -name '*.exe' -o -name '*.zip' -o -name '*.apk' \) -exec cp {} ./release_dist/ \;
+          find ./artifacts -maxdepth 2 -type f \( -name '*.exe' -o -name '*.zip' -o -name '*.apk' -o -name '*.dmg' \) -exec cp {} ./release_dist/ \;
           ls -lh ./release_dist
 
           python3 - <<'PY'
@@ -263,6 +360,8 @@ jobs:
           mapping = {
               "windows-amd64-setup": ("-windows-amd64-setup.exe", 35 * 1024 * 1024),
               "windows-amd64-portable": ("-windows-amd64-portable.zip", 55 * 1024 * 1024),
+              "macos-arm64": ("-macos-arm64.dmg", 55 * 1024 * 1024),
+              "macos-amd64": ("-macos-amd64.dmg", 55 * 1024 * 1024),
               "android-arm64": ("-android-arm64.apk", 45 * 1024 * 1024),
           }
 
@@ -310,7 +409,7 @@ jobs:
               "version": semver,
               "minVersion": "1.0.0",
               "publishedAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-              "releaseNotes": f"皮皮看世界客户端 v{semver}：深度瘦身（精简地理库与冗余组件）并全量统一 PipiWorld 品牌命名。",
+              "releaseNotes": f"皮皮看世界客户端 v{semver}：新增 macOS 官方版本（Apple 芯片 M 系列与 Intel 芯片），全平台体验对齐。",
               "platforms": platforms,
           }
           with open(os.path.join(dist_dir, "manifest.json"), "w", encoding="utf-8") as fp:
@@ -355,6 +454,6 @@ jobs:
           name: 皮皮看世界 ${{ needs.version.outputs.tag }}
           body: |
             「皮皮看世界」官方一体化客户端（基于 FlClash GPL-3.0）。
-            - 深度瘦身：移除冗余地理库、扫码 MLKit 模型与表情字体，精简安卓 138MB 通用包为纯 arm64
-            - 全量品牌统一：`PipiWorld.exe` / `PipiWorldCore.exe` / `PipiWorldHelperService.exe`
+            - 新增 macOS 官方版本（Apple 芯片 M 系列 `arm64` 与 Intel 芯片 `amd64` DMG 镜像）
+            - 全平台（Windows / macOS / Android）统一极简体验与自动连接
           files: ./release_dist/*

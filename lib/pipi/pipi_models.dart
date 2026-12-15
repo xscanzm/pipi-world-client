@@ -184,6 +184,8 @@ class PipiReleaseInfo {
     required this.releaseNotes,
     required this.windowsSetupUrl,
     required this.windowsPortableUrl,
+    required this.macosArm64Url,
+    required this.macosAmd64Url,
     required this.androidArm64Url,
     required this.androidUniversalUrl,
   });
@@ -194,6 +196,8 @@ class PipiReleaseInfo {
   final String releaseNotes;
   final String windowsSetupUrl;
   final String windowsPortableUrl;
+  final String macosArm64Url;
+  final String macosAmd64Url;
   final String androidArm64Url;
   final String androidUniversalUrl;
 
@@ -208,6 +212,8 @@ class PipiReleaseInfo {
       releaseNotes: (json['releaseNotes'] as String?) ?? '',
       windowsSetupUrl: (downloads['windowsSetup'] as String?) ?? '',
       windowsPortableUrl: (downloads['windowsPortable'] as String?) ?? '',
+      macosArm64Url: (downloads['macosArm64'] as String?) ?? '',
+      macosAmd64Url: (downloads['macosAmd64'] as String?) ?? '',
       androidArm64Url: (downloads['androidArm64'] as String?) ?? '',
       androidUniversalUrl: (downloads['androidUniversal'] as String?) ?? '',
     );

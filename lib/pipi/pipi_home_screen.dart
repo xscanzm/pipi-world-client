@@ -1,3 +1,4 @@
+import 'dart:ffi' show Abi;
 import 'dart:io';
 
 import 'package:fl_clash/enum/enum.dart';
@@ -181,6 +182,10 @@ class _PipiHomeScreenState extends ConsumerState<PipiHomeScreen> {
                                   final rel = state.bootstrap!.release!;
                                   final url = Platform.isAndroid
                                       ? rel.androidArm64Url
+                                      : Platform.isMacOS
+                                      ? (Abi.current() == Abi.macosArm64
+                                            ? rel.macosArm64Url
+                                            : rel.macosAmd64Url)
                                       : rel.windowsSetupUrl;
                                   PipiPlatform.openExternalUrl(
                                     url.isNotEmpty
@@ -715,7 +720,7 @@ class _PipiHomeScreenState extends ConsumerState<PipiHomeScreen> {
               ],
             ),
           ),
-          if (Platform.isWindows) ...[
+          if (Platform.isWindows || Platform.isMacOS) ...[
             const SizedBox(height: 12),
             Row(
               mainAxisAlignment: MainAxisAlignment.center,

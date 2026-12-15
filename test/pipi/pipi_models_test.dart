@@ -58,6 +58,8 @@ void main() {
             'windowsSetup': 'https://ppwl.ccwu.cc/downloads/latest/windows-setup',
             'windowsPortable':
                 'https://ppwl.ccwu.cc/downloads/latest/windows-portable',
+            'macosArm64': 'https://ppwl.ccwu.cc/downloads/latest/macos-arm64',
+            'macosAmd64': 'https://ppwl.ccwu.cc/downloads/latest/macos-amd64',
             'androidArm64': 'https://ppwl.ccwu.cc/downloads/latest/android-arm64',
             'androidUniversal':
                 'https://ppwl.ccwu.cc/downloads/latest/android-universal',
@@ -68,6 +70,8 @@ void main() {
       expect(bs.appName, '皮皮看世界');
       expect(bs.plans.length, 1);
       expect(bs.release?.version, '1.2.0');
+      expect(bs.release?.macosArm64Url, contains('/macos-arm64'));
+      expect(bs.release?.macosAmd64Url, contains('/macos-amd64'));
       expect(bs.release?.androidArm64Url, contains('/android-arm64'));
     });
 

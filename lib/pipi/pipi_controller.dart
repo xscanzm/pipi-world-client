@@ -374,7 +374,7 @@ class PipiController extends Notifier<PipiState> {
       }
 
       // Ensure Windows has safe default System Proxy enabled when neither system proxy nor TUN is active
-      if (Platform.isWindows) {
+      if (Platform.isWindows || Platform.isMacOS) {
         final sysProxy = ref.read(networkSettingProvider).systemProxy;
         final tunEnabled = ref.read(patchClashConfigProvider).tun.enable;
         if (!sysProxy && !tunEnabled) {
@@ -415,7 +415,7 @@ class PipiController extends Notifier<PipiState> {
           forceRefresh: true,
         );
       }
-      if (Platform.isWindows) {
+      if (Platform.isWindows || Platform.isMacOS) {
         final sysProxy = ref.read(networkSettingProvider).systemProxy;
         final tunEnabled = ref.read(patchClashConfigProvider).tun.enable;
         if (!sysProxy && !tunEnabled) {
