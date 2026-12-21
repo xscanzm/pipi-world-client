@@ -9,7 +9,7 @@ on:
       version:
         description: 'Release tag (e.g. v1.0.2)'
         required: true
-        default: 'v1.0.2'
+        default: 'v1.0.3'
 
 permissions:
   contents: write
@@ -409,7 +409,7 @@ jobs:
               "version": semver,
               "minVersion": "1.0.0",
               "publishedAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-              "releaseNotes": f"皮皮看世界客户端 v{semver}：新增 macOS 官方版本（Apple 芯片 M 系列与 Intel 芯片），全平台体验对齐。",
+              "releaseNotes": f"皮皮看世界客户端 v{semver}：修复 Android 启动报错（平台通道命名空间与包名不一致），并清理启动报错与通知中的旧品牌字样。",
               "platforms": platforms,
           }
           with open(os.path.join(dist_dir, "manifest.json"), "w", encoding="utf-8") as fp:
@@ -454,6 +454,6 @@ jobs:
           name: 皮皮看世界 ${{ needs.version.outputs.tag }}
           body: |
             「皮皮看世界」官方一体化客户端（基于 FlClash GPL-3.0）。
-            - 新增 macOS 官方版本（Apple 芯片 M 系列 `arm64` 与 Intel 芯片 `amd64` DMG 镜像）
-            - 全平台（Windows / macOS / Android）统一极简体验与自动连接
+            - 修复 Android 启动 `MissingPluginException`（`Components.CHANNEL_NAMESPACE` 对齐 `cc.ccwu.pipiworld`），并新增 CI 通道一致性守卫测试
+            - 清理启动报错、系统通知与提示文案中的旧 `FlClash` 字样
           files: ./release_dist/*
